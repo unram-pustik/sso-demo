@@ -6,4 +6,4 @@
  * Author : Zaf
  */
 
-header('Location: https://sso.stage.unr.am/auth/sso-demo');
+header('Location: https://sso.stage.unr.am/auth/sso-demo-stage');
