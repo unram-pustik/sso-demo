@@ -6,4 +6,4 @@
  * Author : Zaf
  */
 
-header('Location: https://sso.unram.ac.id/auth/pustik-sso');
+header('Location: https://sso.stage.unr.am/auth/sso-demo');
