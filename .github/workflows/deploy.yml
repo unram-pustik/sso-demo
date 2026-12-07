@@ -2,11 +2,88 @@ name: Deploy
 
 on:
   push:
-    branches: [ "main" ]
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# cegah dua deploy berjalan bersamaan / tidak berurutan
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    # hanya main yang di-deploy (juga saat dijalankan manual dari branch lain)
+    if: github.ref_name == 'main'
     runs-on: [self-hosted]
+
+    environment: Stage
+
+    env:
+      DEPLOY_USER: ${{ vars.USER }}
+      DEPLOY_HOST: ${{ vars.HOST }}
+      DEPLOY_PATH: ${{ vars.PATH }}
+      DEPLOY_URI: ${{ vars.URI }}
+
     steps:
-      - name: Deploy
-        run: ${{secrets.DEPLOY}}
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          chmod 600 /home/ubuntu/pustik.key
+
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Pull code on server
+        env:
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          REPO_URL: git@github.com:${{ github.repository }}.git
+        run: |
+          echo "Deploying ${SHA} (${BRANCH}) to ${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_PATH}"
+
+          SSH_OPTS=(-i /home/ubuntu/pustik.key -o IdentitiesOnly=yes)
+
+          # nilai dilewatkan sebagai argumen, heredoc di-quote agar tidak ada ekspansi di runner
+          ssh "${SSH_OPTS[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            bash -s -- "$DEPLOY_PATH" "$BRANCH" "$SHA" "$REPO_URL" <<'EOF'
+          set -euo pipefail
+          DEPLOY_PATH="$1"; BRANCH="$2"; SHA="$3"; REPO_URL="$4"
+
+          cd "$DEPLOY_PATH"
+
+          # bootstrap sekali: direktori hasil rsync lama diubah menjadi working copy git
+          if [ ! -d .git ]; then
+            git init -q
+            git remote add origin "$REPO_URL"
+          fi
+          git remote set-url origin "$REPO_URL"
+
+          # file dev tidak ikut di-checkout (setara exclude rsync sebelumnya)
+          git sparse-checkout set --no-cone '/*' '!/.github/' '!/.idea/'
+
+          git fetch --quiet origin "$BRANCH"
+
+          # deploy tepat commit yang memicu workflow, bukan sekadar ujung branch
+          git cat-file -e "${SHA}^{commit}"
+          git checkout -q -B "$BRANCH" "$SHA"
+          git reset -q --hard "$SHA"
+
+          echo "Server now at $(git rev-parse --short HEAD)"
+          EOF
+
+      - name: Verify deploy URI returns HTTP 200
+        run: |
+          http_code=$(curl -k -s -o /dev/null -w "%{http_code}" "${DEPLOY_URI}")
+
+          echo "Deploy URI ${DEPLOY_URI} returned HTTP ${http_code}"
+
+          if [ "${http_code}" != "200" ]; then
+            echo "Expected HTTP 200 from ${DEPLOY_URI}"
+            exit 1
+          fi

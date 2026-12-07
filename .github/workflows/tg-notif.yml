@@ -1,0 +1,47 @@
+name: Telegram Notification
+
+on:
+  workflow_run:
+    workflows:
+      - Deploy
+    types:
+      - completed
+
+jobs:
+  telegram:
+    runs-on: [self-hosted]
+    environment: Stage
+
+    steps:
+      # Semua nilai dari event (termasuk commit message yang bisa diisi siapa saja) dikirim lewat env,
+      # TIDAK diinterpolasi ke script dengan ${{ }}, agar tidak bisa merusak/menyisipkan perintah shell.
+      - name: Send Telegram Notification
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          COMMIT_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          case "$CONCLUSION" in
+            success)   EMOJI="✅" ;;
+            failure)   EMOJI="❌" ;;
+            cancelled) EMOJI="🚫" ;;
+            timed_out) EMOJI="⏰" ;;
+            skipped)   EMOJI="⏭️" ;;
+            *)         EMOJI="ℹ️" ;;
+          esac
+
+          MESSAGE=$(printf '%s GitHub Action Status\n\nRepository: %s\nWorkflow: %s\nBranch: %s\nStatus: %s\n\nCommit:\n%s\n\nURL:\n%s' \
+            "$EMOJI" "$REPOSITORY" "$WORKFLOW_NAME" "$HEAD_BRANCH" "$CONCLUSION" "$COMMIT_MESSAGE" "$RUN_URL")
+
+          # Retry untuk gangguan jaringan/TLS sesaat dari runner self-hosted (mis. exit 35).
+          curl -sS --fail-with-body --connect-timeout 15 \
+            --retry 4 --retry-delay 5 --retry-all-errors -X POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${MESSAGE}" \
+            -o /dev/null
